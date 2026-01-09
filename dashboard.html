@@ -1,0 +1,690 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI Infrastructure Dashboard</title>
+    <script src="https://cdn.jsdelivr.net/npm/echarts@5/dist/echarts.min.js"></script>
+    <script src="https://sql.js.org/dist/sql-wasm.js"></script>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body {
+            font-family: -apple-system, system-ui, sans-serif;
+            background: #0a0a0a;
+            color: #ccc;
+            padding: 12px;
+            font-size: 13px;
+            line-height: 1.4;
+        }
+        h1 { font-size: 16px; color: #fff; margin-bottom: 4px; }
+        .sub { font-size: 11px; color: #555; margin-bottom: 12px; }
+        h2 {
+            font-size: 11px;
+            color: #666;
+            margin: 16px 0 8px;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+            border-bottom: 1px solid #222;
+            padding-bottom: 4px;
+        }
+        .stats {
+            display: grid;
+            grid-template-columns: repeat(4, 1fr);
+            gap: 8px;
+            margin-bottom: 12px;
+        }
+        .stat {
+            background: #151515;
+            border-radius: 6px;
+            padding: 10px 8px;
+            text-align: center;
+        }
+        .stat-v { font-size: 18px; font-weight: bold; color: #fff; }
+        .stat-l { font-size: 10px; color: #666; margin-top: 4px; }
+        .chart-container {
+            background: #111;
+            border-radius: 8px;
+            padding: 12px;
+            margin-bottom: 12px;
+        }
+        .chart { width: 100%; height: 280px; }
+        .chart-small { width: 100%; height: 220px; }
+        .row {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 12px;
+        }
+        @media (max-width: 600px) {
+            .row { grid-template-columns: 1fr; }
+            .stats { grid-template-columns: repeat(2, 1fr); }
+        }
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 11px;
+        }
+        th {
+            text-align: left;
+            color: #555;
+            font-weight: normal;
+            padding: 6px 4px;
+            border-bottom: 1px solid #333;
+        }
+        td {
+            padding: 6px 4px;
+            border-bottom: 1px solid #1a1a1a;
+        }
+        tr:last-child td { border-bottom: none; }
+        .r { text-align: right; }
+        .g { color: #4a9; }
+        .o { color: #f90; }
+        .b { color: #6af; }
+        .w { color: #fff; }
+        .dim { color: #666; }
+        .loading {
+            text-align: center;
+            padding: 40px;
+            color: #555;
+        }
+        .error { color: #f66; }
+    </style>
+</head>
+<body>
+
+<h1>AI Infrastructure Dashboard</h1>
+<div class="sub">SQLite + ECharts | <span id="update-date">Loading...</span></div>
+
+<!-- Summary Stats -->
+<div class="stats">
+    <div class="stat"><div class="stat-v" id="stat-training">-</div><div class="stat-l">Training GPUs</div></div>
+    <div class="stat"><div class="stat-v" id="stat-inference">-</div><div class="stat-l">Inference GW</div></div>
+    <div class="stat"><div class="stat-v" id="stat-grid">-</div><div class="stat-l">US Grid TWh</div></div>
+    <div class="stat"><div class="stat-v" id="stat-capex">-</div><div class="stat-l">CapEx 2024</div></div>
+</div>
+
+<!-- Training Clusters -->
+<h2>Training Clusters (2020-2028)</h2>
+<div class="chart-container">
+    <div id="chart-training" class="chart"></div>
+</div>
+
+<!-- Inference Clusters -->
+<h2>Inference Power (GW)</h2>
+<div class="chart-container">
+    <div id="chart-inference" class="chart-small"></div>
+</div>
+
+<!-- Power Mix & Nuclear -->
+<div class="row">
+    <div>
+        <h2>US Power Mix 2024</h2>
+        <div class="chart-container">
+            <div id="chart-power" class="chart-small"></div>
+        </div>
+    </div>
+    <div>
+        <h2>Nuclear Trend (TWh)</h2>
+        <div class="chart-container">
+            <div id="chart-nuclear" class="chart-small"></div>
+        </div>
+    </div>
+</div>
+
+<!-- Chip Specs -->
+<h2>Chip Specs</h2>
+<div class="chart-container">
+    <table id="table-chips">
+        <tr><th>Chip</th><th class="r">TDP</th><th class="r">Memory</th><th class="r">BW</th><th class="r">FP8</th></tr>
+    </table>
+</div>
+
+<!-- CoWoS & HBM -->
+<div class="row">
+    <div>
+        <h2>CoWoS Capacity (wafers/mo)</h2>
+        <div class="chart-container">
+            <div id="chart-cowos" class="chart-small"></div>
+        </div>
+    </div>
+    <div>
+        <h2>HBM Market Share</h2>
+        <div class="chart-container">
+            <div id="chart-hbm" class="chart-small"></div>
+        </div>
+    </div>
+</div>
+
+<!-- Bottlenecks -->
+<h2>Supply Chain Bottlenecks</h2>
+<div class="chart-container">
+    <table id="table-bottlenecks">
+        <tr><th></th><th>Constraint</th><th>Status</th><th>Relief</th></tr>
+    </table>
+</div>
+
+<script>
+// Global colors
+const colors = {
+    primary: '#6af',
+    secondary: '#4a9',
+    warning: '#f90',
+    accent: '#f66',
+    text: '#ccc',
+    muted: '#666',
+    bg: '#0a0a0a'
+};
+
+const clusterColors = ['#6af', '#4a9', '#f90', '#f66', '#a6f'];
+
+let db = null;
+
+// Initialize
+async function init() {
+    try {
+        // Load sql.js
+        const SQL = await initSqlJs({
+            locateFile: file => `https://sql.js.org/dist/${file}`
+        });
+
+        // Fetch database
+        const response = await fetch('data/ai_infra.db');
+        const buffer = await response.arrayBuffer();
+        db = new SQL.Database(new Uint8Array(buffer));
+
+        // Render everything
+        renderStats();
+        renderTrainingChart();
+        renderInferenceChart();
+        renderPowerChart();
+        renderNuclearChart();
+        renderChipsTable();
+        renderCoWoSChart();
+        renderHBMChart();
+        renderBottlenecksTable();
+
+        document.getElementById('update-date').textContent = new Date().toISOString().split('T')[0];
+
+    } catch (error) {
+        console.error('Error:', error);
+        document.getElementById('update-date').innerHTML = `<span class="error">Error: ${error.message}</span>`;
+    }
+}
+
+// Helper: run SQL query
+function query(sql) {
+    const result = db.exec(sql);
+    if (result.length === 0) return [];
+    const columns = result[0].columns;
+    return result[0].values.map(row => {
+        const obj = {};
+        columns.forEach((col, i) => obj[col] = row[i]);
+        return obj;
+    });
+}
+
+// Helper: format numbers
+function fmt(n, suffix = '') {
+    if (n == null) return '—';
+    if (n >= 1e6) return (n / 1e6).toFixed(1) + 'M' + suffix;
+    if (n >= 1e3) return (n / 1e3).toFixed(0) + 'k' + suffix;
+    return n.toFixed(0) + suffix;
+}
+
+// Render summary stats
+function renderStats() {
+    // Training GPUs
+    const training = query(`
+        SELECT SUM(accelerator_count) as total
+        FROM cluster_snapshots cs
+        JOIN clusters c ON cs.cluster_id = c.id
+        WHERE c.cluster_type='training' AND cs.data_type='actual'
+    `);
+    document.getElementById('stat-training').textContent = fmt(training[0]?.total);
+
+    // Inference GW
+    const inference = query(`
+        SELECT SUM(power_mw)/1000.0 as total
+        FROM cluster_snapshots cs
+        JOIN clusters c ON cs.cluster_id = c.id
+        WHERE c.cluster_type='inference' AND cs.data_type='actual'
+    `);
+    document.getElementById('stat-inference').textContent = (inference[0]?.total || 0).toFixed(0) + 'GW';
+
+    // US Grid
+    const grid = query(`SELECT SUM(generation_twh) as total FROM us_power_generation WHERE year=2024`);
+    document.getElementById('stat-grid').textContent = fmt(grid[0]?.total, ' TWh');
+
+    // CapEx 2024
+    const capex = query(`
+        SELECT SUM(capex_b) as total FROM financials
+        WHERE fiscal_year IN ('2024', 'FY2024', 'FY2025')
+    `);
+    document.getElementById('stat-capex').textContent = '$' + (capex[0]?.total || 0).toFixed(0) + 'B';
+}
+
+// Training clusters line chart (actual + forecast)
+function renderTrainingChart() {
+    // Query all training data (actual + forecast)
+    const data = query(`
+        SELECT c.name, cs.date, cs.data_type, cs.accelerator_count
+        FROM cluster_snapshots cs
+        JOIN clusters c ON cs.cluster_id = c.id
+        WHERE c.cluster_type='training'
+        ORDER BY c.name, cs.date
+    `);
+
+    // Group by cluster and data_type
+    const clusters = {};
+    data.forEach(row => {
+        const key = row.name;
+        if (!clusters[key]) clusters[key] = { actual: [], forecast: [] };
+        const point = { date: row.date, count: row.accelerator_count };
+        clusters[key][row.data_type].push(point);
+    });
+
+    // Get all dates sorted
+    const dates = [...new Set(data.map(r => r.date))].sort();
+
+    // Build series: each cluster gets 2 series (actual solid, forecast dotted)
+    const series = [];
+    let colorIdx = 0;
+    Object.entries(clusters).forEach(([name, typeData]) => {
+        const shortName = name.replace(' Training Clusters', '').replace(' Project ', ' ');
+        const color = clusterColors[colorIdx % clusterColors.length];
+        colorIdx++;
+
+        // Actual series (solid line)
+        if (typeData.actual.length > 0) {
+            series.push({
+                name: shortName,
+                type: 'line',
+                smooth: true,
+                symbol: 'circle',
+                symbolSize: 4,
+                lineStyle: { width: 2, type: 'solid' },
+                itemStyle: { color },
+                data: dates.map(d => {
+                    const p = typeData.actual.find(p => p.date === d);
+                    return p ? p.count / 1e6 : null;
+                })
+            });
+        }
+
+        // Forecast series (dotted line, no legend entry)
+        if (typeData.forecast.length > 0) {
+            series.push({
+                name: shortName + ' (forecast)',
+                type: 'line',
+                smooth: true,
+                symbol: 'none',
+                lineStyle: { width: 2, type: 'dashed' },
+                itemStyle: { color },
+                showSymbol: false,
+                data: dates.map(d => {
+                    const p = typeData.forecast.find(p => p.date === d);
+                    return p ? p.count / 1e6 : null;
+                })
+            });
+        }
+    });
+
+    // Legend only shows actual series (not forecast duplicates)
+    const legendData = [...new Set(Object.keys(clusters))].map(n =>
+        n.replace(' Training Clusters', '').replace(' Project ', ' ')
+    );
+
+    const chart = echarts.init(document.getElementById('chart-training'));
+    chart.setOption({
+        backgroundColor: 'transparent',
+        tooltip: {
+            trigger: 'axis',
+            backgroundColor: '#222',
+            borderColor: '#333',
+            textStyle: { color: '#ccc' },
+            formatter: params => {
+                let html = `<b>${params[0].axisValue}</b><br>`;
+                params.forEach(p => {
+                    if (p.value != null) {
+                        const isForecast = p.seriesName.includes('forecast');
+                        const label = p.seriesName.replace(' (forecast)', '');
+                        html += `${p.marker} ${label}: ${p.value.toFixed(1)}M${isForecast ? ' ⋯' : ''}<br>`;
+                    }
+                });
+                return html;
+            }
+        },
+        legend: {
+            data: legendData,
+            textStyle: { color: '#666', fontSize: 10 },
+            top: 0,
+            itemWidth: 12,
+            itemHeight: 8
+        },
+        grid: { left: 40, right: 20, top: 40, bottom: 30 },
+        xAxis: {
+            type: 'category',
+            data: dates,
+            axisLine: { lineStyle: { color: '#333' } },
+            axisLabel: {
+                color: '#666',
+                fontSize: 9,
+                formatter: v => v.substring(0, 4)  // Show year only
+            }
+        },
+        yAxis: {
+            type: 'value',
+            name: 'Million GPUs',
+            nameTextStyle: { color: '#666', fontSize: 9 },
+            axisLine: { show: false },
+            axisLabel: { color: '#666', fontSize: 9 },
+            splitLine: { lineStyle: { color: '#222' } }
+        },
+        series
+    });
+    window.addEventListener('resize', () => chart.resize());
+}
+
+// Inference bar chart
+function renderInferenceChart() {
+    const data = query(`
+        SELECT c.name,
+               MAX(CASE WHEN cs.data_type='actual' THEN cs.power_mw END) as current_mw,
+               MAX(CASE WHEN cs.date LIKE '2028%' THEN cs.power_mw END) as forecast_mw
+        FROM cluster_snapshots cs
+        JOIN clusters c ON cs.cluster_id = c.id
+        WHERE c.cluster_type='inference'
+        GROUP BY c.name
+    `);
+
+    const names = data.map(r => r.name.replace('Global ', '').replace(' Inference', '').replace(' Regions', ''));
+    const current = data.map(r => (r.current_mw || 0) / 1000);
+    const forecast = data.map(r => (r.forecast_mw || 0) / 1000);
+
+    const chart = echarts.init(document.getElementById('chart-inference'));
+    chart.setOption({
+        backgroundColor: 'transparent',
+        tooltip: {
+            trigger: 'axis',
+            backgroundColor: '#222',
+            borderColor: '#333',
+            textStyle: { color: '#ccc' }
+        },
+        legend: {
+            data: ['Current', '2028'],
+            textStyle: { color: '#666', fontSize: 10 },
+            top: 0
+        },
+        grid: { left: 60, right: 20, top: 35, bottom: 30 },
+        xAxis: {
+            type: 'value',
+            name: 'GW',
+            nameTextStyle: { color: '#666', fontSize: 9 },
+            axisLabel: { color: '#666', fontSize: 9 },
+            splitLine: { lineStyle: { color: '#222' } }
+        },
+        yAxis: {
+            type: 'category',
+            data: names,
+            axisLine: { lineStyle: { color: '#333' } },
+            axisLabel: { color: '#ccc', fontSize: 10 }
+        },
+        series: [
+            {
+                name: 'Current',
+                type: 'bar',
+                data: current,
+                itemStyle: { color: colors.warning },
+                barWidth: 12
+            },
+            {
+                name: '2028',
+                type: 'bar',
+                data: forecast,
+                itemStyle: { color: colors.primary },
+                barWidth: 12
+            }
+        ]
+    });
+    window.addEventListener('resize', () => chart.resize());
+}
+
+// Power mix pie chart
+function renderPowerChart() {
+    const data = query(`
+        SELECT fuel_type, generation_twh
+        FROM us_power_generation
+        WHERE year=2024 AND generation_twh > 100
+        ORDER BY generation_twh DESC
+    `);
+
+    const pieData = data.map(r => ({
+        name: r.fuel_type.replace('_', ' '),
+        value: r.generation_twh
+    }));
+
+    const fuelColors = {
+        'natural gas': '#f90',
+        'nuclear': '#4a9',
+        'coal': '#666',
+        'wind': '#6af',
+        'solar': '#ff0',
+        'hydro': '#4af'
+    };
+
+    const chart = echarts.init(document.getElementById('chart-power'));
+    chart.setOption({
+        backgroundColor: 'transparent',
+        tooltip: {
+            trigger: 'item',
+            backgroundColor: '#222',
+            borderColor: '#333',
+            textStyle: { color: '#ccc' },
+            formatter: '{b}: {c} TWh ({d}%)'
+        },
+        series: [{
+            type: 'pie',
+            radius: ['40%', '70%'],
+            center: ['50%', '55%'],
+            label: {
+                color: '#ccc',
+                fontSize: 10,
+                formatter: '{b}\n{d}%'
+            },
+            labelLine: { lineStyle: { color: '#444' } },
+            data: pieData.map(d => ({
+                ...d,
+                itemStyle: { color: fuelColors[d.name] || '#888' }
+            }))
+        }]
+    });
+    window.addEventListener('resize', () => chart.resize());
+}
+
+// Nuclear trend line chart
+function renderNuclearChart() {
+    const data = query(`SELECT year, generation_twh FROM nuclear_trend ORDER BY year`);
+
+    const chart = echarts.init(document.getElementById('chart-nuclear'));
+    chart.setOption({
+        backgroundColor: 'transparent',
+        tooltip: {
+            trigger: 'axis',
+            backgroundColor: '#222',
+            borderColor: '#333',
+            textStyle: { color: '#ccc' }
+        },
+        grid: { left: 45, right: 15, top: 20, bottom: 30 },
+        xAxis: {
+            type: 'category',
+            data: data.map(r => r.year),
+            axisLine: { lineStyle: { color: '#333' } },
+            axisLabel: { color: '#666', fontSize: 9 }
+        },
+        yAxis: {
+            type: 'value',
+            min: 750,
+            max: 820,
+            axisLine: { show: false },
+            axisLabel: { color: '#666', fontSize: 9 },
+            splitLine: { lineStyle: { color: '#222' } }
+        },
+        series: [{
+            type: 'line',
+            smooth: true,
+            symbol: 'circle',
+            symbolSize: 6,
+            lineStyle: { width: 2, color: colors.secondary },
+            itemStyle: { color: colors.secondary },
+            areaStyle: {
+                color: {
+                    type: 'linear',
+                    x: 0, y: 0, x2: 0, y2: 1,
+                    colorStops: [
+                        { offset: 0, color: 'rgba(68, 170, 153, 0.3)' },
+                        { offset: 1, color: 'rgba(68, 170, 153, 0)' }
+                    ]
+                }
+            },
+            data: data.map(r => r.generation_twh)
+        }]
+    });
+    window.addEventListener('resize', () => chart.resize());
+}
+
+// Chips table
+function renderChipsTable() {
+    const data = query(`
+        SELECT name, tdp_watts, memory_gb, memory_bandwidth_tb_s, fp8_tflops
+        FROM chips ORDER BY fp8_tflops DESC
+    `);
+
+    const table = document.getElementById('table-chips');
+    data.forEach(row => {
+        const tr = document.createElement('tr');
+        tr.innerHTML = `
+            <td class="b">${row.name.replace(' SXM5', '').replace(' SXM', '')}</td>
+            <td class="r">${row.tdp_watts ? row.tdp_watts + 'W' : '—'}</td>
+            <td class="r">${row.memory_gb}GB</td>
+            <td class="r">${row.memory_bandwidth_tb_s ? row.memory_bandwidth_tb_s.toFixed(1) + 'T' : '—'}</td>
+            <td class="r">${row.fp8_tflops ? fmt(row.fp8_tflops * 1e12 / 1e15, 'P') : '—'}</td>
+        `;
+        table.appendChild(tr);
+    });
+}
+
+// CoWoS bar chart
+function renderCoWoSChart() {
+    const data = query(`SELECT period, wafers_per_month FROM cowos_capacity ORDER BY period`);
+
+    const labels = data.map(r => r.period.replace('_late', '').replace('_end', '').replace('_projected', ''));
+    const values = data.map(r => r.wafers_per_month / 1000);
+
+    const chart = echarts.init(document.getElementById('chart-cowos'));
+    chart.setOption({
+        backgroundColor: 'transparent',
+        tooltip: {
+            trigger: 'axis',
+            backgroundColor: '#222',
+            borderColor: '#333',
+            textStyle: { color: '#ccc' },
+            formatter: p => `${p[0].name}: ${p[0].value * 1000}k wafers/mo`
+        },
+        grid: { left: 40, right: 20, top: 20, bottom: 30 },
+        xAxis: {
+            type: 'category',
+            data: labels,
+            axisLine: { lineStyle: { color: '#333' } },
+            axisLabel: { color: '#ccc', fontSize: 10 }
+        },
+        yAxis: {
+            type: 'value',
+            name: 'k wafers',
+            nameTextStyle: { color: '#666', fontSize: 9 },
+            axisLine: { show: false },
+            axisLabel: { color: '#666', fontSize: 9 },
+            splitLine: { lineStyle: { color: '#222' } }
+        },
+        series: [{
+            type: 'bar',
+            data: values,
+            itemStyle: {
+                color: {
+                    type: 'linear',
+                    x: 0, y: 0, x2: 0, y2: 1,
+                    colorStops: [
+                        { offset: 0, color: colors.warning },
+                        { offset: 1, color: '#663300' }
+                    ]
+                }
+            },
+            barWidth: 40
+        }]
+    });
+    window.addEventListener('resize', () => chart.resize());
+}
+
+// HBM pie chart
+function renderHBMChart() {
+    const data = query(`
+        SELECT c.name, h.share_percent
+        FROM hbm_market_share h
+        JOIN companies c ON h.vendor_id = c.id
+        WHERE h.period = '2025_Q3'
+        ORDER BY h.share_percent DESC
+    `);
+
+    const hbmColors = { 'SK Hynix': '#4a9', 'Samsung': '#6af', 'Micron': '#f90' };
+
+    const chart = echarts.init(document.getElementById('chart-hbm'));
+    chart.setOption({
+        backgroundColor: 'transparent',
+        tooltip: {
+            trigger: 'item',
+            backgroundColor: '#222',
+            borderColor: '#333',
+            textStyle: { color: '#ccc' },
+            formatter: '{b}: {c}%'
+        },
+        series: [{
+            type: 'pie',
+            radius: ['40%', '70%'],
+            center: ['50%', '55%'],
+            label: {
+                color: '#ccc',
+                fontSize: 10,
+                formatter: '{b}\n{c}%'
+            },
+            labelLine: { lineStyle: { color: '#444' } },
+            data: data.map(r => ({
+                name: r.name,
+                value: r.share_percent,
+                itemStyle: { color: hbmColors[r.name] || '#888' }
+            }))
+        }]
+    });
+    window.addEventListener('resize', () => chart.resize());
+}
+
+// Bottlenecks table
+function renderBottlenecksTable() {
+    const data = query(`SELECT type, status, mitigation, timeline_relief FROM bottlenecks`);
+
+    const table = document.getElementById('table-bottlenecks');
+    data.forEach(row => {
+        const tr = document.createElement('tr');
+        tr.innerHTML = `
+            <td class="o">●</td>
+            <td class="w">${row.type.replace(' advanced packaging', '')}</td>
+            <td class="dim">${row.status || '—'}</td>
+            <td class="dim">${row.timeline_relief || '—'}</td>
+        `;
+        table.appendChild(tr);
+    });
+}
+
+// Start
+init();
+</script>
+
+</body>
+</html>
